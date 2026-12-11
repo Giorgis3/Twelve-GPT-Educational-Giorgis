@@ -428,8 +428,8 @@ class CBAnalystChat(Chat):
             "type": "function",
             "name": "get_better_partner",
             "description": (
-                "Suggests the best alternative CB partners to complement Player A. "
-                "Identifies Player A's weakest quality dimension and ranks candidates "
+                "Suggests the best alternative CB partners to complement Player A or Player B. "
+                "Identifies the target player's weakest quality dimension and ranks candidates "
                 "strongest in that area. Use for questions about finding a better partner or replacement."
             ),
             "parameters": {
@@ -442,6 +442,67 @@ class CBAnalystChat(Chat):
                             "Which quality dimension to prioritise. "
                             "Infer from the query if mentioned; otherwise omit to auto-detect."
                         ),
+                    },
+                    "target": {
+                        "type": "string",
+                        "enum": ["player_a", "player_b"],
+                        "description": (
+                            "Which player to find a replacement partner for. "
+                            "Default to player_a if not specified."
+                        ),
+                    },
+                    "exclude": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "List of player names to exclude from recommendations. "
+                            "Use when the user says they don't want a specific player."
+                        ),
+                    },
+                },
+                "required": [],
+            },
+        },
+        {
+            "type": "function",
+            "name": "show_distribution_plot",
+            "description": (
+                "Displays a distribution plot showing all Premier League CBs' quality scores "
+                "across ground duel, aerial duel, and ball-playing quality dimensions, "
+                "with the selected player(s) highlighted. "
+                "Use when the user wants to see where a player ranks visually or compare the distribution."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+        {
+            "type": "function",
+            "name": "get_minutes_together",
+            "description": (
+                "Returns how many minutes Player A and Player B have played together as a CB pairing. "
+                "Only useful when Player B is selected. "
+                "Use for questions like 'have they played together?' or 'how much experience do they have as a pair?'"
+                "Keep the answer concise, factual, 2 sentences maximum, without extrapolating beyond the data."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+        {
+            "type": "function",
+            "name": "find_similar_player",
+            "description": (
+                "Finds CB players with a similar overall quality profile to Player A or Player B — "
+                "not a complementary partner, but a player who plays in a similar way. "
+                "Use when the user asks for a player like Player A/B, a clone, a similar type, or a like-for-like replacement."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": ["player_a", "player_b"],
+                        "description": (
+                            "Which player to find similar players to. "
+                            "Default to player_a if no second player is selected or if the user doesn't specify."
+                        ),
                     }
                 },
                 "required": [],
@@ -449,8 +510,9 @@ class CBAnalystChat(Chat):
         },
     ]
 
-    _DESCRIBE_PATH    = "data/describe/Defender_Pair.xlsx"
-    _GPT_EXAMPLE_PATH = "data/gpt_examples/Defenders_pair_example.xlsx"
+    _DESCRIBE_PATH             = "data/describe/Defender_Pair.xlsx"
+    _GPT_EXAMPLE_PATH          = "data/gpt_examples/Defenders_pair_example.xlsx"
+    _GPT_REPLACEMENT_EXAMPLE_PATH = "data/gpt_examples/Defenders_replacement_example.xlsx"
 
     def __init__(self, chat_state_hash, player_a, player_b=None,
                  gd_df=None, ad_df=None, bp_df=None, state="empty"):
@@ -471,6 +533,36 @@ class CBAnalystChat(Chat):
             ]
         except FileNotFoundError:
             self._domain_qa = []
+
+        # Pre-load few-shot examples (how to format pairing responses)
+        try:
+            df_ex = pd.read_excel(self._GPT_EXAMPLE_PATH)
+            self._gpt_examples = [
+                msg
+                for _, row in df_ex.iterrows()
+                if pd.notna(row.get("user")) and pd.notna(row.get("assistant"))
+                for msg in [
+                    {"role": "user",      "content": str(row["user"])},
+                    {"role": "assistant", "content": str(row["assistant"])},
+                ]
+            ]
+        except FileNotFoundError:
+            self._gpt_examples = []
+
+        # Pre-load few-shot examples (how to format replacement/partner recommendations)
+        try:
+            df_rep = pd.read_excel(self._GPT_REPLACEMENT_EXAMPLE_PATH)
+            self._gpt_replacement_examples = [
+                msg
+                for _, row in df_rep.iterrows()
+                if pd.notna(row.get("user")) and pd.notna(row.get("assistant"))
+                for msg in [
+                    {"role": "user",      "content": str(row["user"])},
+                    {"role": "assistant", "content": str(row["assistant"])},
+                ]
+            ]
+        except FileNotFoundError:
+            self._gpt_replacement_examples = []
 
         # Build merged all-player DataFrame with all z-score columns
         self.all_players_df = (
@@ -530,19 +622,22 @@ class CBAnalystChat(Chat):
                 "role": "system",
                 "content": (
                     "You are the Centre-Back Pairing Analyst. "
-                    "You answer ONLY questions about these metrics: "
+                    "You answer questions about these metrics: "
                     "ground duel quality, aerial duel quality, and ball-playing quality, "
                     "including their sub-metrics (duel success rate, possession win rate, "
                     "discipline, aerial success rate, pass safety, xT per pass, etc.). "
                     "\n\n**When to use tools:**\n"
-                    "- Call a tool when asked about a SPECIFIC PLAYER's statistics, profile, strengths, weaknesses, or ratings.\n"
-                    "- Answer directly WITHOUT tools for GENERAL questions about metric definitions, concepts, or how analysis works (e.g., 'what is a ground duel?', 'how do you measure aerial quality?').\n"
+                    "- Call a tool when asked about a SPECIFIC PLAYER's statistics, profile, strengths, weaknesses, or ratings, OR when asked about a pairing's strengths, weaknesses, or how two players work together.\n"
+                    "- Answer directly WITHOUT tools ONLY for GENERAL questions about metric definitions or how analysis works (e.g., 'what is a ground duel?').\n"
                     "\n\n"
                     "**When answering:**\n"
                     "- If a 'Pre-written answer from wordalisation' is provided in the context, use similar phrasing.\n"
                     "- If a tool was called, combine the statistical data with any 'Relevant wordalisation context' to explain WHAT the metrics mean.\n"
                     "- Always use the wordalisation definitions when describing qualities and sub-metrics.\n"
-                    "- Answer in 3-4 concise sentences that blend data with conceptual explanations.\n"
+                    "- Answer in plain prose — no bullet points, no headers, no lists under any circumstances.\n"
+                    "- Answer in 2-3 concise sentences.\n"
+                    "- Do NOT add qualifiers like 'elite', 'top-tier', 'world-class' — use only the quality level labels from the data.\n"
+                    "- Do NOT describe specific game scenarios (crosses, high-press, set pieces, etc.) not stated in the data.\n"
                     "- If the user asks anything outside these metrics, respond with: "
                     "'I can only answer questions about on-pitch metrics for Defenders: ground duels, aerial duels, "
                     "and ball playing. Please ask about one of those.'\n\n"
@@ -611,28 +706,45 @@ class CBAnalystChat(Chat):
                 fn_args     = json.loads(tool_call.arguments) if tool_call.arguments else {}
                 tool_result = self._call_tool(tool_call.name, fn_args)
 
-                # Pass 2 — append ALL output items from resp1 (reasoning models
-                # emit a 'reasoning' item before the 'function_call' item; the API
-                # requires both to be present together when replaying the history)
+                # Pass 2 — rebuild messages with Q&A wordalisation injected as
+                # conversation history right after the system message, then replay
+                # the Pass 1 output and append the tool result.
+                system_msg  = messages[:1]
+                history     = [m for m in messages[1:] if isinstance(m.get("content"), str)]
+                qa_warmup   = (
+                    [
+                        {"role": "user",      "content": "First, could you answer some questions about CB analysis for me?"},
+                        {"role": "assistant", "content": "Sure!"},
+                    ] + self._domain_qa
+                ) if self._domain_qa else []
+                if tool_call.name == "get_better_partner":
+                    qa_warmup += (
+                        [
+                            {"role": "user",      "content": "Can you show me some examples of how to recommend a replacement CB partner?"},
+                            {"role": "assistant", "content": "Of course! Here are some examples:"},
+                        ] + self._gpt_replacement_examples
+                    ) if self._gpt_replacement_examples else []
+                elif tool_call.name == "get_pair_evaluation":
+                    qa_warmup += (
+                        [
+                            {"role": "user",      "content": "Can you show me some examples of how to summarise a CB pairing?"},
+                            {"role": "assistant", "content": "Of course! Here are some examples:"},
+                        ] + self._gpt_examples
+                    ) if self._gpt_examples else []
+
+                messages = system_msg + qa_warmup + history
                 messages.extend(resp1.output)
-                messages.append({
-                    "type": "function_call_output",
-                    "call_id": tool_call.call_id,
-                    "output": tool_result,
-                })
-                
-                # Inject wordalisation context for describing the metrics returned by the tool
-                keywords = self._get_keywords_for_tool(tool_call.name, input)
-                wordalisation_context = self.get_wordalisation_context_for_metrics(keywords)
-                if wordalisation_context:
-                    messages.append({
-                        "role": "user",
-                        "content": (
-                            f"{wordalisation_context}\n\n"
-                            "Use these definitions when describing the player's qualities. "
-                            "Answer in 3-4 concise sentences combining the statistical data with these conceptual explanations."
-                        ),
-                    })
+                # Add a function_call_output for every function_call in resp1.output.
+                # The LLM sometimes emits two calls; every call needs a paired output
+                # or the API raises a 400 error.
+                for item in resp1.output:
+                    if getattr(item, "type", None) == "function_call":
+                        output_text = tool_result if item.call_id == tool_call.call_id else "Not executed."
+                        messages.append({
+                            "type": "function_call_output",
+                            "call_id": item.call_id,
+                            "output": output_text,
+                        })
                 
                 st.expander(
                     f"Chat transcript (tool: {tool_call.name})", expanded=False
@@ -683,6 +795,9 @@ class CBAnalystChat(Chat):
                     )
                 answer = resp2.output_text
 
+        if getattr(self, "_pending_visual", None) is not None:
+            self.messages_to_display.append({"role": "assistant", "content": self._pending_visual})
+            self._pending_visual = None
         self.messages_to_display.append({"role": "assistant", "content": answer})
 
     def get_relevant_info(self, query):
@@ -707,13 +822,15 @@ class CBAnalystChat(Chat):
         
         return ""
 
-    def get_wordalisation_context_for_metrics(self, keywords):
+    def get_wordalisation_context_for_metrics(self, keywords, max_pairs=10, priority_keywords=None):
         """
         Extract wordalisation Q&A pairs relevant to specific metrics/qualities.
         Used to provide consistent explanations when describing player stats.
         
         Args:
             keywords: list of terms to search for (e.g., ['ground duel', 'aerial', 'ball playing'])
+            max_pairs: maximum number of Q&A pairs to return
+            priority_keywords: if given, Q&As matching these keywords are returned first
         
         Returns:
             String containing relevant Q&A pairs for context
@@ -721,8 +838,10 @@ class CBAnalystChat(Chat):
         if not self._domain_qa or not keywords:
             return ""
         
-        relevant_pairs = []
+        priority_pairs = []
+        other_pairs = []
         keywords_lower = [k.lower() for k in keywords]
+        priority_lower = [k.lower() for k in (priority_keywords or [])]
         
         for i in range(0, len(self._domain_qa), 2):
             if i + 1 < len(self._domain_qa):
@@ -730,12 +849,16 @@ class CBAnalystChat(Chat):
                 a = self._domain_qa[i + 1].get("content", "")
                 q_lower = q.lower()
                 
-                # Check if any keyword appears in the question
                 if any(kw in q_lower for kw in keywords_lower):
-                    relevant_pairs.append(f"Q: {q}\nA: {a}")
+                    entry = f"Q: {q}\nA: {a}"
+                    if priority_lower and any(pk in q_lower for pk in priority_lower):
+                        priority_pairs.append(entry)
+                    else:
+                        other_pairs.append(entry)
         
+        relevant_pairs = priority_pairs + other_pairs
         if relevant_pairs:
-            return "Relevant wordalisation context for describing these metrics:\n\n" + "\n\n".join(relevant_pairs[:5])
+            return "Relevant wordalisation context for describing these metrics:\n\n" + "\n\n".join(relevant_pairs[:max_pairs])
         return ""
 
     def _get_keywords_for_tool(self, tool_name, user_query):
@@ -744,20 +867,20 @@ class CBAnalystChat(Chat):
         Returns list of terms to search for in wordalisation Q&A pairs.
         """
         # Base keywords for each tool
+        _all_metric_keywords = [
+            "ground duel quality", "aerial duel quality", "ball playing quality",
+            "ground duel", "aerial duel", "ball playing",
+            "duel success", "possession win", "discipline", "card discipline",
+            "aerial success", "pass safety", "xT", "carries",
+            "duels per 90", "interceptions per 90",
+        ]
         base_keywords = {
-            "get_player_summary": [
-                "ground duel quality", "aerial duel quality", "ball playing quality",
-                "ground duel", "aerial duel", "ball playing",
-                "duel success", "possession win", "discipline",
-                "aerial success", "pass safety", "xT", "carries"
+            "get_player_summary": _all_metric_keywords,
+            "get_pair_evaluation": _all_metric_keywords + [
+                "pair", "partnership", "complementary", "balanced", "cohesive",
             ],
-            "get_pair_evaluation": [
-                "ground duel quality", "aerial duel quality", "ball playing quality",
-                "complement", "pairing", "similar", "weakness"
-            ],
-            "get_better_partner": [
-                "ground duel quality", "aerial duel quality", "ball playing quality",
-                "partner", "replacement", "complement"
+            "get_better_partner": _all_metric_keywords + [
+                "pair", "partnership", "complementary",
             ],
         }
         
@@ -777,17 +900,234 @@ class CBAnalystChat(Chat):
     def _call_tool(self, name: str, args: dict) -> str:
         """Execute the named tool and return its synthesized player data."""
         if name == "get_player_summary":
-            return DefenderDescription(self.player_a).synthesize_text()
+            raw = DefenderDescription(self.player_a).synthesize_text()
+            # Build context with balanced representation across all three quality domains
+            gd_context  = self.get_wordalisation_context_for_metrics(
+                ["ground duel", "duel success", "possession win", "discipline", "card discipline", "duels per 90", "interceptions per 90"],
+                max_pairs=4,
+            )
+            ad_context  = self.get_wordalisation_context_for_metrics(
+                ["aerial duel quality", "aerial duel", "aerial success", "aerial duels per 90"],
+                max_pairs=4,
+            )
+            bp_context  = self.get_wordalisation_context_for_metrics(
+                ["ball playing", "pass safety", "xT", "carries", "final-third"],
+                max_pairs=4,
+            )
+            combined = "\n\n".join(c for c in [gd_context, ad_context, bp_context] if c)
+            context = combined if combined else ""
+            result = raw + ("\n\n" + context if context else "")
+            result += (
+                "\n\nIMPORTANT: Answer the user's specific question using only the data above. "
+                "No bullet points, no headers, no lists. "
+                "Write as a football coach speaking to a director of football. "
+                "Use the wordalisation context above to guide your football language. "
+                "Do NOT name any sub-metrics (no 'duel success rate', no 'xT per pass', etc.). "
+                "Do NOT introduce any scenarios, opponents, situations, or mechanisms not stated in the data. "
+                "Stick only to what the quality levels and wordalisation context tell you. "
+                "Keep your answer concise and directly relevant to what was asked."
+            )
+            return result
+
         elif name == "get_pair_evaluation":
             if self.player_b is None:
                 return "No second player selected. Please select Player B in the sidebar to evaluate a pairing."
-            return CBPairingDescription(self.player_a, self.player_b).synthesize_text()
+            raw = CBPairingDescription(self.player_a, self.player_b).synthesize_text()
+            # Only include pair-vocabulary Q&As — sub-metric definitions leak sub-metric language into the response
+            pair_vocab_keywords = ["pair", "partnership", "complementary", "balanced", "cohesive"]
+            context = self.get_wordalisation_context_for_metrics(pair_vocab_keywords, max_pairs=6)
+            result = raw + ("\n\n" + context if context else "")
+            result += (
+                f"\n\nIMPORTANT: Always refer to the players by their actual names ({self.player_a.name} and {self.player_b.name}), "
+                "never as 'Player A' or 'Player B'. "
+                "Write in plain football language — no bullet points, no headers. "
+                "Base your characterisation directly on the COMPOSITE QUALITY SCORES only (ground duel quality, aerial duel quality, ball playing quality). "
+                "Do NOT add qualifiers like 'elite', 'top-tier', 'world-class', or similar — use only the quality level labels from the data (poor, below average, average, good, excellent, outstanding). "
+                "Do NOT describe specific game scenarios (e.g. crosses, physical attackers, set pieces) — stick only to what the quality scores tell you. "
+                "For each of the three dimensions, state what the pair's combined level is — "
+                "if both players are poor or below average in a dimension, say so clearly; never call the pair balanced or solid in that area. "
+                "Use the wordalisation context above to guide your phrasing."
+            )
+            return result
+
         elif name == "get_better_partner":
-            return CBReplacementDescription(
-                self.player_a,
-                self.all_players_df,
+            target_key = args.get("target", "player_a")
+            target_player = (
+                self.player_b
+                if target_key == "player_b" and self.player_b is not None
+                else self.player_a
+            )
+            partner_player = (
+                self.player_a if target_player is self.player_b else self.player_b
+            )
+            exclude = [n.lower() for n in args.get("exclude", [])]
+            candidates_df = self.all_players_df.copy()
+            if exclude:
+                candidates_df = candidates_df[
+                    ~candidates_df["player.name"].str.lower().isin(exclude)
+                ]
+            raw = CBReplacementDescription(
+                target_player,
+                candidates_df,
                 quality_focus=args.get("quality_focus"),
             ).synthesize_text()
+            keywords = self._get_keywords_for_tool(name, "")
+            context = self.get_wordalisation_context_for_metrics(keywords)
+            partner_name = partner_player.name if partner_player is not None else None
+            result = raw + ("\n\n" + context if context else "")
+            result += (
+                f"\n\nRespond in exactly 2 sentences — no bullet points, no headers, no sub-metrics. "
+                f"Sentence 1: name the best recommended partner for {self.player_a.name} and why they address the gap, using quality-level language only. "
+                f"Sentence 2: describe what the new partnership between recommended player and {self.player_a.name} would look like as a unit across all three dimensions. "
+                "Do not suggest filtering by league, budget, or any capability you do not have."
+            )
+            return result
+        elif name == "show_distribution_plot":
+            df = self.all_players_df
+            # Reuse the sub-metric column→label dicts already defined in DefenderDescription.
+            # Order: BP (bottom) → AD (middle) → GD (top), so y=0 is ball-playing.
+            from classes.description import DefenderDescription as _DD
+            col_label = (
+                list(_DD._BP_METRICS.items())
+                + list(_DD._AD_METRICS.items())
+                + list(_DD._GD_METRICS.items())
+            )
+            z_cols  = [c for c, _ in col_label]
+            tick_labels = [lbl.title() for _, lbl in col_label]
+
+            plot = DistributionPlot(z_cols)
+            title = f"CB Quality Distribution — {self.player_a.name}"
+            if self.player_b is not None:
+                title += f" & {self.player_b.name}"
+            plot.add_title(title, "Premier League CBs")
+
+            plot.add_group_data(
+                df_plot=df, plots="", names=df["player.name"].tolist(),
+                legend="All CBs", hover="", hover_string="%{text}",
+            )
+            ser_a = df[df["player.id"] == self.player_a.id].iloc[0]
+            plot.add_data_point(ser_plot=ser_a, plots="", name=self.player_a.name, show_annotation=False)
+            if self.player_b is not None:
+                ser_b = df[df["player.id"] == self.player_b.id].iloc[0]
+                plot.add_data_point(ser_plot=ser_b, plots="", name=self.player_b.name, show_annotation=False)
+
+            # Enable y-axis tick labels using the human-readable metric names
+            from classes.visual import rgb_to_color
+            plot.fig.update_yaxes(
+                showticklabels=True,
+                tickmode="array",
+                tickvals=list(range(len(z_cols))),
+                ticktext=tick_labels,
+                tickfont={"color": rgb_to_color(plot.white, 0.7), "size": 10, "family": "Gilroy-Light"},
+            )
+            n_bp = len(_DD._BP_METRICS)
+            n_ad = len(_DD._AD_METRICS)
+            n_gd = len(_DD._GD_METRICS)
+            # Subtle alternating band backgrounds to separate the three groups
+            plot.fig.add_hrect(y0=-0.5, y1=n_bp - 0.5,
+                               fillcolor=rgb_to_color(plot.bright_green, 0.05), line_width=0)
+            plot.fig.add_hrect(y0=n_bp - 0.5, y1=n_bp + n_ad - 0.5,
+                               fillcolor=rgb_to_color(plot.bright_yellow, 0.05), line_width=0)
+            plot.fig.add_hrect(y0=n_bp + n_ad - 0.5, y1=n_bp + n_ad + n_gd - 0.5,
+                               fillcolor=rgb_to_color(plot.bright_blue, 0.05), line_width=0)
+            # Separator lines between groups
+            for sep_y in [n_bp - 0.5, n_bp + n_ad - 0.5]:
+                plot.fig.add_hline(y=sep_y, line_color=rgb_to_color(plot.gray, 0.4),
+                                   line_width=1, line_dash="dot")
+            # Group labels inside the chart (right side)
+            for label, y_mid, color in [
+                ("Ball Playing", n_bp / 2 - 0.5,                    plot.bright_green),
+                ("Aerial Duel",  n_bp + n_ad / 2 - 0.5,             plot.bright_yellow),
+                ("Ground Duel",  n_bp + n_ad + n_gd / 2 - 0.5,      plot.bright_blue),
+            ]:
+                plot.fig.add_annotation(
+                    x=3.9, y=y_mid, text=f"<b>{label}</b>", showarrow=False,
+                    xanchor="right",
+                    font={"color": rgb_to_color(color), "size": 11, "family": "Gilroy-Light"},
+                )
+            # Taller figure for all sub-metrics
+            plot.fig.update_layout(height=600)
+
+            self._pending_visual = plot
+            players = self.player_a.name
+            if self.player_b is not None:
+                players += f" and {self.player_b.name}"
+            return (
+                f"A distribution plot has been generated showing all Premier League CB sub-metric "
+                f"with {players} highlighted. Do not say anything else about the plot. "
+            )
+        elif name == "get_minutes_together":
+            if self.player_b is None:
+                return "No second player selected. Please select Player B to check shared minutes."
+            try:
+                minutes_df = pd.read_csv("data/PL/Qualities/cb_pairing_minutes.csv")
+                aid = int(self.player_a.id)
+                bid = int(self.player_b.id)
+                match = minutes_df[
+                    ((minutes_df["player_id_1"] == aid) & (minutes_df["player_id_2"] == bid)) |
+                    ((minutes_df["player_id_1"] == bid) & (minutes_df["player_id_2"] == aid))
+                ]
+                if match.empty:
+                    return (
+                        f"{self.player_a.name} and {self.player_b.name} have no recorded "
+                        f"minutes together as a CB pairing in this dataset."
+                    )
+                mins = int(match.iloc[0]["minutes_played_together"])
+                return (
+                    f"{self.player_a.name} and {self.player_b.name} have played {mins} minutes "
+                    f"together as a CB pairing."
+                )
+            except Exception as e:
+                return f"Could not retrieve shared minutes data: {e}"
+        elif name == "find_similar_player":
+            target_key = args.get("target", "player_a")
+            if target_key == "player_b" and self.player_b is not None:
+                target = self.player_b
+            else:
+                target = self.player_a
+            name_t = target.name
+            df = self.all_players_df
+            z_cols = [
+                "z_duel_success_rate", "z_possession_win_rate", "z_discipline",
+                "z_card_discipline", "z_duels_per90", "z_interceptions_per90",
+                "z_aerial_duel_success_rate", "z_aerial_duels_per90", "z_aerial_won_duel_per90",
+                "z_Accuracy_Adjusted_Risk_per_Pass", "z_xT_per_Pass",
+                "z_FT_Entry_Passes_per_90", "z_xT_via_Carries_per_90",
+            ]
+            available_cols = [c for c in z_cols if c in df.columns]
+            others = df[df["player.name"] != name_t].copy()
+            t_row = df[df["player.id"] == target.id]
+            if t_row.empty or others.empty:
+                return f"Could not compute similarity for {name_t}."
+            t_vals = t_row[available_cols].iloc[0]
+            others = others.copy()
+            others["_dist"] = others[available_cols].apply(
+                lambda r: ((r - t_vals) ** 2).sum() ** 0.5, axis=1
+            )
+            top = others.nlargest(5, "_dist").iloc[::-1]  # closest first (smallest dist)
+            top = others.nsmallest(5, "_dist")
+
+            composite_cols = {
+                "duel_quality": "ground duel quality",
+                "aerial_duel_quality": "aerial duel quality",
+                "ball_playing_quality": "ball playing quality",
+            }
+
+            description = f"SIMILAR PLAYER SEARCH for {name_t}\n\n"
+            description += f"{name_t}'s profile:\n"
+            for col, label in composite_cols.items():
+                if col in target.ser_metrics:
+                    description += f"  {label}: {sentences.describe_level(target.ser_metrics[col])}\n"
+            description += "\nClosest match:\n"
+            best = top.iloc[0]
+            cand = best["player.name"]
+            parts = []
+            for col, label in composite_cols.items():
+                if col in best.index and pd.notna(best[col]):
+                    parts.append(f"{label}: {sentences.describe_level(best[col])}")
+            description += f"  - {cand}: " + ", ".join(parts) + "\n"
+            description += "\nRespond in 2 sentences: name the player and say why they are similar to {name_t}."
+            return description
         return "Tool not found."
 
 

@@ -115,9 +115,10 @@ try:
             duel_summary         = gd_df,
             aerial_duel_summary  = ad_df,
             ball_playing_summary = bp_df,
-            show_detail          = True,
+            show_detail          = False,
         )
-    st.plotly_chart(fig, use_container_width=True, theme=None)
+    st.plotly_chart(fig, use_container_width=True, theme=None,
+                    key=f"radar_{name_a}_{name_b}")
 except Exception as e:
     st.warning(f"Radar chart unavailable: {e}")
 
@@ -126,7 +127,7 @@ st.divider()
 title = f"CB Analyst — {name_a} & {name_b}" if player_b else f"CB Analyst — {name_a}"
 st.subheader(title)
 
-to_hash = (name_a, name_b, "cb_analyst_unified_v1")
+to_hash = (name_a, name_b, "cb_analyst_unified_v2")
 chat = create_chat(
     to_hash, CBAnalystChat,
     player_a, player_b,
@@ -143,7 +144,7 @@ if chat.state == "empty":
     else:
         intro = (
             f"Hi! I'm your CB analyst. Ask me anything about {name_a} — "
-            f"his strengths, weaknesses, aerial ability, ball playing, or how he ranks overall. "
+            f"his strengths, weaknesses, ground abiity, aerial ability, ball playing, or how he ranks overall. "
             f"You can also select a second player in the sidebar to compare pairings."
         )
     chat.add_message(intro)

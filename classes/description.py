@@ -374,7 +374,7 @@ class DefenderDescription(Description):
                 "content": (
                     "You are a defensive tactics analyst. "
                     "You are a football analyst specialising in evaluating centre backs. "
-                    "You provide concise, data-driven descriptions of defenders based on ground duel quality performance."
+                    "You provide concise, data-driven descriptions of defenders based on ground duel, aerial and ball playing quality performance."
                     "You use the information given to you from the data and answers "
                     "When relevant, you also analyse how two centre backs complement each other as a pair, focusing on balance, roles, and defensive interaction."
                     "You base your analysis only on the information provided and do not introduce external knowledge."
@@ -460,20 +460,12 @@ class DefenderDescription(Description):
     def get_prompt_messages(self):
         name = self.player.name
         prompt = (
-            "Please use the statistical description enclosed with ``` to do the following:\n\n"
-            f"First, write a 3-sentence summary of {name}'s overall defensive profile covering all three quality dimensions "
-            "(ground duels, aerial duels, and ball playing). "
-            "Then answer each of the following questions. Use only the data provided.\n\n"
-            f"Q1: What is {name}'s overall profile across all three quality dimensions? (1-2 sentences)\n\n"
-            f"Q2: What are {name}'s main strengths? Call out specific sub-metrics by name. (1-2 sentences)\n\n"
-            f"Q3: What are {name}'s weaknesses? Call out specific sub-metrics by name. (1-2 sentences)\n\n"
-            f"Q4: How does {name} contribute in ground duels — activity and success rate? (1-2 sentences)\n\n"
-            f"Q5: How does {name} perform aerially? (1-2 sentences)\n\n"
-            f"Q6: How does {name} contribute in ball playing and build-up? (1-2 sentences)\n\n"
-            f"Q7: How does {name} compare to other centre-backs in the league overall? (1-2 sentences)\n\n"
-            "Format your response as:\n"
-            "Summary: [3-sentence summary]\n\n"
-            "Q: [question]\nA: [answer]\n"
+            f"Please use the statistical description enclosed with ``` to write a 2-3 sentence summary of {name}'s overall defensive profile.\n\n"
+            "Rules:\n"
+            "- Cover all three quality dimensions (ground duels, aerial duels, ball playing) at a high level — do not list individual sub-metrics.\n"
+            "- Only call out a specific sub-metric if it is clearly outstanding or clearly poor; otherwise keep it to the quality dimension level.\n"
+            "- Write in plain football language, as if explaining to a coach.\n"
+            "- Do not use bullet points or headers.\n"
         )
         return [{"role": "user", "content": prompt}]
 
@@ -585,19 +577,10 @@ class CBPairingDescription(Description):
         a, b = self.player_a.name, self.player_b.name
         prompt = (
             "Please use only the statistical description enclosed with ``` to analyse this centre-back pairing.\n\n"
-            f"First, write a 3-sentence summary of the partnership between {a} and {b}.\n\n"
+            f"Write a 3-sentence summary of the partnership between {a} and {b}.\n\n"
             "Sentence 1: overall defensive profile of the pair as a unit across all three quality dimensions.\n"
             "Sentence 2: how their qualities complement or overlap — name specific sub-metrics.\n"
             "Sentence 3: the main shared weakness or risk of the pairing — name specific sub-metrics.\n\n"
-            "Then answer each of the following questions. Use only the data provided.\n\n"
-            f"Q1: How do {a} and {b} compare in ground duel quality? Which sub-metrics differ most? (2-3 sentences)\n\n"
-            f"Q2: How do {a} and {b} compare aerially? Are they complementary or similar? (1-2 sentences)\n\n"
-            f"Q3: How do {a} and {b} compare in ball playing? What is the combined risk? (1-2 sentences)\n\n"
-            f"Q4: What is the combined strength of this pairing? (1-2 sentences)\n\n"
-            f"Q5: What is the main weakness of this pairing? Name specific sub-metrics. (1-2 sentences)\n\n"
-            f"Q6: Are these two players too similar, or do they complement each other well? (1-2 sentences)\n\n"
-            "Format your response as:\n"
-            "Summary: [3-sentence summary]\n\nQ: [question]\nA: [answer]\n"
         )
         return [{"role": "user", "content": prompt}]
 
@@ -743,16 +726,8 @@ class CBReplacementDescription(Description):
         prompt = (
             f"Please use the statistical description enclosed with ``` to recommend the best "
             f"CB partner for {name}.\n\n"
-            f"Q1: What is {name}'s weakest quality dimension, and which specific sub-metrics are lowest? "
-            f"(2-3 sentences)\n\n"
-            f"Q2: Which player from the candidate list would best complement {name} in {label}, "
-            f"and why? Name the specific sub-metrics that make them a good fit. (2-3 sentences)\n\n"
-            f"Q3: Which is the second-best option, and how does it compare to the top pick? (1-2 sentences)\n\n"
-            f"Q4: What kind of pairing would {name} + the recommended partner form overall? "
-            f"Any remaining shared weaknesses to be aware of? (1-2 sentences)\n\n"
             "Format your response as:\n"
             "Recommendation: [top pick + 1-2 sentence justification]\n\n"
-            "Q: [question]\nA: [answer]\n"
         )
         return [{"role": "user", "content": prompt}]
 
