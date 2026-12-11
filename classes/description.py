@@ -1,11 +1,10 @@
-import math
 from abc import ABC, abstractmethod
-from typing import List, Union, Dict, Optional
+from typing import List, Union, Dict
 
 import pandas as pd
-import tiktoken
-import openai
-import numpy as np
+
+from openai import OpenAI
+
 
 import utils.sentences as sentences
 from utils.gemini import convert_messages_format
@@ -20,10 +19,17 @@ from settings import USE_GEMINI
 if USE_GEMINI:
     from settings import USE_GEMINI, GEMINI_API_KEY, GEMINI_CHAT_MODEL
 else:
-    from settings import GPT_BASE, GPT_VERSION, GPT_KEY, GPT_ENGINE
+    from settings import (
+        GPT_BASE,
+        GPT_KEY,
+        GPT_CHAT_MODEL,
+        GPT_SUPPORTS_REASONING,
+        GPT_AVAILABLE_REASONING_EFFORTS,
+        GPT_SUPPORTS_TEMPERATURE,
+    )
 
 import streamlit as st
-import random
+
 
 
 class Description(ABC):
@@ -141,7 +147,7 @@ class Description(ABC):
             messages += self.get_messages_from_excel(paths)
         except (
             FileNotFoundError
-        ) as e:  # FIXME: When merging with new_training, add the other exception
+        ) as e:  
             print(e)
         messages += self.get_prompt_messages()
 
@@ -155,7 +161,7 @@ class Description(ABC):
             )
         except (
             FileNotFoundError
-        ) as e:  # FIXME: When merging with new_training, add the other exception
+        ) as e:  
             print(e)
 
         messages += [
@@ -166,7 +172,7 @@ class Description(ABC):
         ]
         return messages
 
-    def stream_gpt(self, temperature=1):
+    def stream_gpt(self, temperature=1, reasoning_effort=None, stream=False):
         """
         Run the GPT model on the messages and stream the output.
 
@@ -199,19 +205,57 @@ class Description(ABC):
 
             answer = response.text
         else:
-            # Use OpenAI API
-            openai.api_type = "azure"
-            openai.api_base = GPT_BASE
-            openai.api_version = GPT_VERSION
-            openai.api_key = GPT_KEY
+            client = OpenAI(api_key=GPT_KEY, base_url=GPT_BASE)
+            if stream:
+                if GPT_SUPPORTS_REASONING:
+                    reasoning_effort = reasoning_effort if reasoning_effort in GPT_AVAILABLE_REASONING_EFFORTS else GPT_AVAILABLE_REASONING_EFFORTS[0]
+                    response_stream = client.responses.create(
+                        model=GPT_CHAT_MODEL,
+                        input=self.messages,
+                        reasoning={"effort": reasoning_effort},
+                        stream=True,
+                    )
+                elif GPT_SUPPORTS_TEMPERATURE:
+                    response_stream = client.responses.create(
+                        model=GPT_CHAT_MODEL,
+                        input=self.messages,
+                        temperature=temperature,
+                        stream=True,
+                    )
+                else:
+                    response_stream = client.responses.create(
+                        model=GPT_CHAT_MODEL,
+                        input=self.messages,
+                        stream=True,
+                    )
 
-            response = openai.ChatCompletion.create(
-                engine=GPT_ENGINE,
-                messages=self.messages,
-                temperature=temperature,
-            )
+                def streamed_chunks():
+                    for event in response_stream:
+                        if event.type == "response.output_text.delta":
+                            yield event.delta
 
-            answer = response["choices"][0]["message"]["content"]
+                answer = streamed_chunks()
+            else:
+                if GPT_SUPPORTS_REASONING:
+                    reasoning_effort = reasoning_effort if reasoning_effort in GPT_AVAILABLE_REASONING_EFFORTS else GPT_AVAILABLE_REASONING_EFFORTS[0]
+                    response = client.responses.create(
+                        model=GPT_CHAT_MODEL,
+                        input=self.messages,
+                        reasoning={"effort": reasoning_effort},
+                    )
+                elif GPT_SUPPORTS_TEMPERATURE:
+                    response = client.responses.create(
+                        model=GPT_CHAT_MODEL,
+                        input=self.messages,
+                        temperature=temperature,
+                    )
+                else:
+                    response = client.responses.create(
+                        model=GPT_CHAT_MODEL,
+                        input=self.messages,
+                    )
+
+                answer = response.output_text
 
         return answer
 
@@ -298,6 +342,392 @@ class PlayerDescription(Description):
             "The second sentence should describe the player's specific strengths based on the metrics. "
             "The third sentence should describe aspects in which the player is average and/or weak based on the statistics. "
             "Finally, summarise exactly how the player compares to others in the same position. "
+        )
+        return [{"role": "user", "content": prompt}]
+
+
+class DefenderDescription(Description):
+    output_token_limit = 150
+
+    @property
+    def gpt_examples_path(self):
+        return f"{self.gpt_examples_base}/Defenders_example.xlsx"  # Can reuse or create Defender_examples.xlsx
+
+    @property
+    def describe_paths(self):
+        return [f"{self.describe_base}/Defender_Pair.xlsx"]
+
+    def __init__(self, player: Player):
+        self.player = player
+        super().__init__()
+
+    def get_intro_messages(self) -> List[Dict[str, str]]:
+        """
+        Constant introduction messages for the assistant.
+
+        Returns:
+        List of dicts with keys "role" and "content".
+        """
+        intro = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a defensive tactics analyst. "
+                    "You are a football analyst specialising in evaluating centre backs. "
+                    "You provide concise, data-driven descriptions of defenders based on ground duel, aerial and ball playing quality performance."
+                    "You use the information given to you from the data and answers "
+                    "When relevant, you also analyse how two centre backs complement each other as a pair, focusing on balance, roles, and defensive interaction."
+                    "You base your analysis only on the information provided and do not introduce external knowledge."
+                ),
+            },
+        ]
+        if len(self.describe_paths) > 0:
+            intro += [
+                {
+                    "role": "user",
+                    "content": "First, could you answer some questions about ground duel quality for me?",
+                },
+                {"role": "assistant", "content": "Sure!"},
+            ]
+
+        return intro
+
+    # ── Sub-metric definitions shared across all CB description classes ─────────
+    _GD_METRICS = {
+        "z_possession_win_rate":  "possession win rate",
+        "z_duel_success_rate":    "duel success rate",
+        "z_interceptions_per90":  "interceptions per 90",
+        "z_duels_per90":          "duels per 90",
+        "z_discipline":           "discipline",
+        "z_card_discipline":      "card discipline",
+    }
+    _AD_METRICS = {
+        "z_aerial_duel_success_rate": "aerial success rate",
+        "z_aerial_duels_per90":       "aerial duels per 90",
+        "z_aerial_won_duel_per90":    "aerial duels won per 90",
+    }
+    _BP_METRICS = {
+        "z_Accuracy_Adjusted_Risk_per_Pass": "pass safety",
+        "z_xT_per_Pass":                     "xT per pass",
+        "z_FT_Entry_Passes_per_90":          "final-third entry passes per 90",
+        "z_xT_via_Carries_per_90":           "xT via carries per 90",
+    }
+
+    def synthesize_text(self):
+        player = self.player
+        m = player.ser_metrics
+        name = player.name
+
+        description = f"Here is a full quality profile of {name}.\n\n"
+
+        # ── Ground Duel ──────────────────────────────────────────────────────
+        description += "GROUND DUEL QUALITY:\n"
+        for col, label in self._GD_METRICS.items():
+            if col in m:
+                description += f"{name} is {sentences.describe_level(m[col])} in {label} compared to other centre-backs. "
+        description += "\n\n"
+
+        # ── Aerial Duel ──────────────────────────────────────────────────────
+        aerial_cols_present = [c for c in self._AD_METRICS if c in m]
+        if aerial_cols_present:
+            description += "AERIAL DUEL QUALITY:\n"
+            for col in aerial_cols_present:
+                description += f"{name} is {sentences.describe_level(m[col])} in {self._AD_METRICS[col]} compared to other centre-backs. "
+            description += "\n\n"
+
+        # ── Ball Playing ─────────────────────────────────────────────────────
+        bp_cols_present = [c for c in self._BP_METRICS if c in m]
+        if bp_cols_present:
+            description += "BALL PLAYING QUALITY:\n"
+            for col in bp_cols_present:
+                description += f"{name} is {sentences.describe_level(m[col])} in {self._BP_METRICS[col]} compared to other centre-backs. "
+            description += "\n\n"
+
+        # ── Composite quality levels ─────────────────────────────────────────
+        composite = []
+        if "duel_quality" in m:
+            composite.append(f"ground duel quality: {sentences.describe_level(m['duel_quality'])}")
+        if "aerial_duel_quality" in m:
+            composite.append(f"aerial duel quality: {sentences.describe_level(m['aerial_duel_quality'])}")
+        if "ball_playing_quality" in m:
+            composite.append(f"ball playing quality: {sentences.describe_level(m['ball_playing_quality'])}")
+        if composite:
+            description += "COMPOSITE QUALITY SCORES:\n"
+            description += f"{name}: " + ", ".join(composite) + ".\n\n"
+
+        return description
+
+    def get_prompt_messages(self):
+        name = self.player.name
+        prompt = (
+            f"Please use the statistical description enclosed with ``` to write a 2-3 sentence summary of {name}'s overall defensive profile.\n\n"
+            "Rules:\n"
+            "- Cover all three quality dimensions (ground duels, aerial duels, ball playing) at a high level — do not list individual sub-metrics.\n"
+            "- Only call out a specific sub-metric if it is clearly outstanding or clearly poor; otherwise keep it to the quality dimension level.\n"
+            "- Write in plain football language, as if explaining to a coach.\n"
+            "- Do not use bullet points or headers.\n"
+        )
+        return [{"role": "user", "content": prompt}]
+
+
+class CBPairingDescription(Description):
+    output_token_limit = 300
+
+    @property
+    def gpt_examples_path(self):
+        return [] if not self.use_wordalisation else f"{self.gpt_examples_base}/Defenders_pair_example.xlsx"
+
+    @property
+    def describe_paths(self):
+        return [] if not self.use_wordalisation else [f"{self.describe_base}/Defender_Pair.xlsx"]
+
+    def __init__(self, player_a: Player, player_b: Player, df=None, use_wordalisation=True):
+        self.player_a = player_a
+        self.player_b = player_b
+        self.df = df
+        self.use_wordalisation = use_wordalisation
+        super().__init__()
+
+    def get_intro_messages(self) -> List[Dict[str, str]]:
+        intro = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a football analyst specialising in centre-back pair evaluation on ground duels and make replacements when asked. "
+                    "Use only the statistical descriptions provided. "
+                    "Base every conclusion directly on the listed metrics: possession win rate, duel success rate, "
+                    "interceptions per 90, duels per 90, discipline, and card discipline. "
+                    "Do not introduce external knowledge or infer qualities not clearly supported by the data. "
+                    "If both players are weak, passive, or risky in the same area, state that clearly. "
+                    "Write concise and grounded football interpretations."
+                ),
+            },
+        ]
+        if len(self.describe_paths) > 0:
+            intro += [
+                {
+                    "role": "user",
+                    "content": "First, could you answer some questions about ground duel quality for me?",
+                },
+                {"role": "assistant", "content": "Sure!"},
+            ]
+        return intro
+
+    # ── Shared sub-metric definitions (same as DefenderDescription) ─────────
+    _GD_METRICS = {
+        "z_possession_win_rate":  "possession win rate",
+        "z_duel_success_rate":    "duel success rate",
+        "z_interceptions_per90":  "interceptions per 90",
+        "z_duels_per90":          "duels per 90",
+        "z_discipline":           "discipline",
+        "z_card_discipline":      "card discipline",
+    }
+    _AD_METRICS = {
+        "z_aerial_duel_success_rate": "aerial success rate",
+        "z_aerial_duels_per90":       "aerial duels per 90",
+        "z_aerial_won_duel_per90":    "aerial duels won per 90",
+    }
+    _BP_METRICS = {
+        "z_Accuracy_Adjusted_Risk_per_Pass": "pass safety",
+        "z_xT_per_Pass":                     "xT per pass",
+        "z_FT_Entry_Passes_per_90":          "final-third entry passes per 90",
+        "z_xT_via_Carries_per_90":           "xT via carries per 90",
+    }
+
+    def _describe_player(self, player) -> str:
+        """One player's metrics across all three quality dimensions."""
+        m = player.ser_metrics
+        name = player.name
+        out = f"{name}:\n"
+
+        for col, label in self._GD_METRICS.items():
+            if col in m:
+                out += f"  {label}: {sentences.describe_level(m[col])}\n"
+        for col, label in self._AD_METRICS.items():
+            if col in m:
+                out += f"  {label}: {sentences.describe_level(m[col])}\n"
+        for col, label in self._BP_METRICS.items():
+            if col in m:
+                out += f"  {label}: {sentences.describe_level(m[col])}\n"
+
+        # Composite scores
+        for composite_col, composite_label in [
+            ("duel_quality",        "ground duel quality"),
+            ("aerial_duel_quality", "aerial duel quality"),
+            ("ball_playing_quality","ball playing quality"),
+        ]:
+            if composite_col in m:
+                out += f"  {composite_label}: {sentences.describe_level(m[composite_col])}\n"
+        return out + "\n"
+
+    def synthesize_text(self) -> str:
+        a_name = self.player_a.name
+        b_name = self.player_b.name
+
+        description = (
+            f"Here is a full quality profile of centre backs {a_name} and "
+            f"{b_name} as a defensive pairing.\n\n"
+        )
+        description += self._describe_player(self.player_a)
+        description += self._describe_player(self.player_b)
+
+        return description
+
+    def get_prompt_messages(self) -> List[Dict[str, str]]:
+        a, b = self.player_a.name, self.player_b.name
+        prompt = (
+            "Please use only the statistical description enclosed with ``` to analyse this centre-back pairing.\n\n"
+            f"Write a 3-sentence summary of the partnership between {a} and {b}.\n\n"
+            "Sentence 1: overall defensive profile of the pair as a unit across all three quality dimensions.\n"
+            "Sentence 2: how their qualities complement or overlap — name specific sub-metrics.\n"
+            "Sentence 3: the main shared weakness or risk of the pairing — name specific sub-metrics.\n\n"
+        )
+        return [{"role": "user", "content": prompt}]
+
+
+class CBReplacementDescription(Description):
+    """
+    Identify the weakest quality dimension for player_a and rank the best
+    complementary partners from the full CB pool.
+    """
+    output_token_limit = 300
+
+    @property
+    def gpt_examples_path(self):
+        return f"{self.gpt_examples_base}/Defenders_pair_example.xlsx"
+
+    @property
+    def describe_paths(self):
+        return [f"{self.describe_base}/Defender_Pair.xlsx"]
+
+    # ── Sub-metric definitions ───────────────────────────────────────────────
+    _QUALITY_COLS = {
+        "ground_duel":  ("duel_quality",         "ground duel quality"),
+        "aerial_duel":  ("aerial_duel_quality",  "aerial duel quality"),
+        "ball_playing": ("ball_playing_quality", "ball playing quality"),
+    }
+    _SUBMETRICS = {
+        "ground_duel": {
+            "z_possession_win_rate":  "possession win rate",
+            "z_duel_success_rate":    "duel success rate",
+            "z_interceptions_per90":  "interceptions per 90",
+            "z_duels_per90":          "duels per 90",
+            "z_discipline":           "discipline",
+        },
+        "aerial_duel": {
+            "z_aerial_duel_success_rate": "aerial success rate",
+            "z_aerial_duels_per90":       "aerial duels per 90",
+            "z_aerial_won_duel_per90":    "aerial duels won per 90",
+        },
+        "ball_playing": {
+            "z_Accuracy_Adjusted_Risk_per_Pass": "pass safety",
+            "z_xT_per_Pass":                     "xT per pass",
+            "z_FT_Entry_Passes_per_90":          "final-third entry passes per 90",
+            "z_xT_via_Carries_per_90":           "xT via carries per 90",
+        },
+    }
+
+    def __init__(self, player_a, all_players_df, quality_focus=None):
+        """
+        Parameters
+        ----------
+        player_a        : Player  — the CB being evaluated
+        all_players_df  : pd.DataFrame — merged DataFrame with all quality +
+                          z-score columns; must include player.id and player.name
+        quality_focus   : str | None — "ground_duel" | "aerial_duel" |
+                          "ball_playing"; auto-detected if None
+        """
+        self.player_a       = player_a
+        self.all_players_df = all_players_df
+        self.quality_focus  = quality_focus
+        super().__init__()
+
+    def _detect_weakest_quality(self):
+        """Return the quality key whose composite z-score is lowest for player_a."""
+        m = self.player_a.ser_metrics
+        scores = {
+            key: m[col]
+            for key, (col, _) in self._QUALITY_COLS.items()
+            if col in m
+        }
+        if not scores:
+            return "ground_duel"
+        return min(scores, key=scores.get)
+
+    def synthesize_text(self) -> str:
+        focus     = self.quality_focus or self._detect_weakest_quality()
+        col, label = self._QUALITY_COLS.get(focus, ("duel_quality", "ground duel quality"))
+        sub_map   = self._SUBMETRICS.get(focus, {})
+        name_a    = self.player_a.name
+        m_a       = self.player_a.ser_metrics
+
+        # ── Describe player_a's weakness ────────────────────────────────────
+        description = f"REPLACEMENT ANALYSIS for {name_a}.\n\n"
+
+        if col in m_a:
+            description += (
+                f"{name_a}'s weakest quality dimension is {label} "
+                f"({sentences.describe_level(m_a[col])}).\n"
+            )
+        description += f"Weakest sub-metrics in {label}:\n"
+        for z_col, sub_label in sub_map.items():
+            if z_col in m_a:
+                description += f"  {sub_label}: {sentences.describe_level(m_a[z_col])}\n"
+        description += "\n"
+
+        # ── Rank top-5 complementary candidates ─────────────────────────────
+        df = self.all_players_df
+        if col not in df.columns or "player.name" not in df.columns:
+            description += "No candidate data available.\n"
+            return description
+
+        others = df[df["player.name"] != name_a].copy()
+        if col not in others.columns:
+            return description
+
+        top = others.nlargest(5, col)
+
+        description += f"Top complementary partners ranked by {label}:\n"
+        for _, row in top.iterrows():
+            cand_name = row["player.name"]
+            cand_composite = sentences.describe_level(row[col]) if pd.notna(row.get(col)) else "n/a"
+            sub_parts = []
+            for z_col, sub_label in sub_map.items():
+                if z_col in row.index and pd.notna(row[z_col]):
+                    sub_parts.append(f"{sub_label}: {sentences.describe_level(row[z_col])}")
+            subs = ", ".join(sub_parts) if sub_parts else "no sub-metric data"
+            description += f"  - {cand_name}: {label} overall {cand_composite}. {subs}\n"
+
+        return description
+
+    def get_intro_messages(self) -> List[Dict[str, str]]:
+        intro = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a football recruitment analyst specialising in centre-back pairings. "
+                    "Given a CB's weakest quality dimension and a ranked list of complementary "
+                    "candidates, you recommend the best replacement partner and explain why they "
+                    "address the gap. Base every conclusion on the data provided."
+                ),
+            },
+        ]
+        if len(self.describe_paths) > 0:
+            intro += [
+                {"role": "user", "content": "First, could you answer some questions about CB pairings?"},
+                {"role": "assistant", "content": "Sure!"},
+            ]
+        return intro
+
+    def get_prompt_messages(self) -> List[Dict[str, str]]:
+        focus = self.quality_focus or self._detect_weakest_quality()
+        _, label = self._QUALITY_COLS.get(focus, ("duel_quality", "ground duel quality"))
+        name = self.player_a.name
+        prompt = (
+            f"Please use the statistical description enclosed with ``` to recommend the best "
+            f"CB partner for {name}.\n\n"
+            "Format your response as:\n"
+            "Recommendation: [top pick + 1-2 sentence justification]\n\n"
         )
         return [{"role": "user", "content": prompt}]
 

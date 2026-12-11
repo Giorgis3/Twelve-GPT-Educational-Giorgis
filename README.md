@@ -14,6 +14,64 @@ If you work for a footballing organisation and would like to see a demo of the f
 
 The design and code for this project was by Matthias Green, David Sumpter and Ágúst Pálmason Morthens. 
 
+## Centre Back Pairing Analyst
+
+This fork adds a **Centre Back Pairing Analyst** page on top of TwelveGPT Educational. It evaluates Premier League centre-backs (2024-25) on three qualities — **ground duelling**, **aerial duelling** and **ball playing** — and lets you chat about individual defenders, CB pairings and potential partners or replacements.
+
+Built by Giorgis Tsoukaris
+
+![CB Pairing Analyst app](pictures/cb_pairing/app_overview.png)
+
+### How it works
+
+A chat router reads the user's question and calls the appropriate tool. Each tool returns the player data, which is turned into text using *wordalised* descriptions of the three qualities and their sub-metrics (e.g. duel success rate, possession win rate, discipline, aerial success rate, pass safety, xT per pass, carries).
+
+| Tool | What it does | Example questions |
+|---|---|---|
+| Individual CB summary | Summarises a single defender, shown with a radar plot and a sub-metric distribution plot | "How good is Pau Torres?", "What are his strengths?", "Is he good at ground duelling?" |
+| Pair evaluation | Evaluates the combined quality and similarity of two CBs, and how many minutes they have played together | "What's their combined quality?", "Are they too similar?", "Have they played together?" |
+| Better partner / replacement | Recommends a complementary partner based on the weakest quality, or finds a player with a similar profile | "Who fits better next to this defender?", "Which player improves aerial ability?", "Who can be a similar replacement?" |
+
+General questions about the metrics are answered directly from the wordalisation, without calling a tool.
+
+![Wordalisation answers](pictures/cb_pairing/chat_wordalisation.png)
+
+### Distribution plot
+
+The distribution plot shows every Premier League centre-back on each sub-metric, grouped by quality (ground duel, aerial duel, ball playing), with the selected player or pair highlighted. Ask for it in the chat, e.g. "Show me where they rank".
+
+![Sub-metric distribution plot for V. van Dijk and W. Saliba](pictures/cb_pairing/distribution_plot.png)
+
+### Individual CB summary
+
+<p>
+  <img src="pictures/cb_pairing/radar_single.png" alt="Pau Torres quality radar" width="360">
+</p>
+
+![Player summary chat](pictures/cb_pairing/chat_player_summary.png)
+
+### Pair evaluation
+
+Comparing two centre-backs gives a clear summary of the three core qualities, with extra depth from selected sub-metrics.
+
+<p>
+  <img src="pictures/cb_pairing/radar_pair.png" alt="Pau Torres and E. Konsa quality radar" width="360">
+</p>
+
+![Pair evaluation chat](pictures/cb_pairing/chat_pair_evaluation.png)
+
+### Better partner: perfect fit (in progress)
+
+The aim is to learn which centre-back attributes reduce xG conceded. A regression model takes all quality sub-metrics as input and predicts team xG conceded. The point is not only prediction: the model's feature importances are used as weights to score players and evaluate how well two centre-backs complement each other.
+
+### Limitations and future steps
+
+- **Wordalisation quality**: needs more trial-and-error tuning.
+- **Simplified pairing logic**: biased toward top players, because they score highly across most weighted metrics.
+- **No tactical context**: the same pairing may perform differently depending on the tactical setup or formation.
+- **Occasional hallucination**: other LLMs may do better or worse.
+- **Tracking data**: adding it would capture physicality and spatial control.
+
 ## Usage
 
 This application was made with Streamlit.  To run locally, first create .streamlit/secrets.toml with keys, etc... then run:
@@ -90,7 +148,8 @@ USE_GEMINI = false
 GPT_BASE = "address of you deployment of Chat GPT"
 GPT_VERSION = "version date"
 GPT_KEY = "your key"
-GPT_ENGINE = "model name"
+GPT_CHAT_MODEL = "chat model name"
+GPT_EMBEDDINGS_MODEL = "embedding model name"
 ```
 
 ### Using Gemini API
