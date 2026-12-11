@@ -23,8 +23,8 @@ import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import classification_report, roc_auc_score
-from imblearn.over_sampling import SMOTE
+from sklearn.metrics import classification_report, roc_auc_score, brier_score_loss, log_loss
+from sklearn.calibration import CalibratedClassifierCV, calibration_curve
 
 
 # ---------------------------------------------------------------------------
@@ -196,28 +196,32 @@ def train_pass_success_model(
     passes_df,
     feature_cols=None,
     target_col="Successful",
-    test_size=0.2,
     random_state=42,
     print_report=True,
 ):
     """
-    Train a GradientBoostingClassifier to predict whether a pass will succeed.
+    Train a calibrated GradientBoostingClassifier to predict pass success.
 
-    SMOTE over-sampling is applied to the training set to handle the class
-    imbalance inherent in high-pass-accuracy datasets.
+    Uses a three-way 60/20/20 split to avoid calibration data leakage:
+      - train (60%)     : fits the GradientBoostingClassifier
+      - calibrate (20%) : fits isotonic regression via CalibratedClassifierCV
+      - test (20%)      : held out, used only for final reported metrics
+
+    Reported metrics (when print_report=True) are therefore genuinely
+    out-of-sample relative to both the GBM and the calibrator.
 
     Parameters
     ----------
     passes_df    : pd.DataFrame  (must contain feature_cols + target_col)
     feature_cols : list[str] | None  (defaults to DEFAULT_FEATURE_COLS)
     target_col   : str               (binary 0/1 column)
-    test_size    : float
     random_state : int
-    print_report : bool  – print classification report + ROC-AUC after training
+    print_report : bool  – print classification report, ROC-AUC, Brier score,
+                           log loss, calibration slope, and reliability curve
 
     Returns
     -------
-    model  : fitted GradientBoostingClassifier
+    model  : CalibratedClassifierCV wrapping the fitted GradientBoostingClassifier
     scaler : fitted StandardScaler  (apply to any data before predicting)
     """
     if feature_cols is None:
@@ -227,20 +231,20 @@ def train_pass_success_model(
     X = data[feature_cols].values
     y = data[target_col].values
 
-    X_train, X_val, y_train, y_val = train_test_split(
-        X, y, test_size=test_size, random_state=random_state
+    # Three-way 60 / 20 / 20 split (stratified to preserve class balance)
+    X_temp, X_test, y_temp, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=random_state, stratify=y
     )
+    X_train, X_cal, y_train, y_cal = train_test_split(
+        X_temp, y_temp, test_size=0.25, random_state=random_state, stratify=y_temp
+    )  # 0.25 × 0.80 = 0.20 of total → 60 / 20 / 20
 
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
-    X_val_scaled   = scaler.transform(X_val)
+    X_cal_scaled   = scaler.transform(X_cal)
+    X_test_scaled  = scaler.transform(X_test)
 
-    # Oversample the minority class (failed passes) so the model learns
-    # to recognise risky passes, not just rubber-stamp every pass as safe.
-    smote = SMOTE(random_state=random_state)
-    X_resampled, y_resampled = smote.fit_resample(X_train_scaled, y_train)
-
-    model = GradientBoostingClassifier(
+    gbm = GradientBoostingClassifier(
         n_estimators=200,
         max_depth=5,
         max_features="sqrt",
@@ -248,13 +252,32 @@ def train_pass_success_model(
         subsample=1.0,
         random_state=random_state,
     )
-    model.fit(X_resampled, y_resampled)
+    gbm.fit(X_train_scaled, y_train)
+
+    # Post-hoc isotonic calibration on the held-out calibrate set.
+    # cv='prefit' keeps GBM weights unchanged; only the isotonic mapping is learned.
+    model = CalibratedClassifierCV(gbm, cv="prefit", method="isotonic")
+    model.fit(X_cal_scaled, y_cal)
 
     if print_report:
-        y_pred  = model.predict(X_val_scaled)
-        y_proba = model.predict_proba(X_val_scaled)[:, 1]
-        print(classification_report(y_val, y_pred, target_names=["Failed", "Successful"]))
-        print(f"ROC-AUC: {roc_auc_score(y_val, y_proba):.4f}")
+        # All metrics evaluated on the genuinely held-out test set
+        y_pred  = model.predict(X_test_scaled)
+        y_proba = model.predict_proba(X_test_scaled)[:, 1]
+
+        print(classification_report(y_test, y_pred, target_names=["Failed", "Successful"]))
+        print(f"ROC-AUC   : {roc_auc_score(y_test, y_proba):.4f}")
+        print(f"Brier score: {brier_score_loss(y_test, y_proba):.5f}")
+        print(f"Log loss  : {log_loss(y_test, y_proba):.5f}")
+
+        # Reliability curve and calibration slope
+        fraction_pos, mean_pred = calibration_curve(
+            y_test, y_proba, n_bins=10, strategy="quantile"
+        )
+        slope, intercept = np.polyfit(mean_pred, fraction_pos, 1)
+        print(f"Calibration slope: {slope:.4f}  (intercept: {intercept:.4f})")
+        print("\nReliability curve (mean predicted prob → fraction positive):")
+        for mp, fp in zip(mean_pred, fraction_pos):
+            print(f"  {mp:.3f} → {fp:.3f}")
 
     return model, scaler
 
