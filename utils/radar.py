@@ -270,7 +270,7 @@ def plot_cb_quality_radar(
         r=values + [values[0]],
         theta=categories + [categories[0]],
         fill="toself",
-        fillcolor="rgba(255,255,255,0.08)",
+        fillcolor="rgba(75,198,128,0.08)",
         line=dict(color=_WHITE, width=2),
         mode="lines+markers",
         marker=dict(size=8, color=_WHITE),
@@ -301,12 +301,12 @@ def plot_cb_quality_radar(
                 ticktext=["25", "50", "75"],
                 tickfont=dict(color="rgba(255,255,255,0.4)", size=10, family="Gilroy-Light"),
                 gridcolor="rgba(255,255,255,0.08)",
-                linecolor="rgba(255,255,255,0.08)",
+                linecolor="rgba(75,198,128,0.08)",
             ),
             angularaxis=dict(
-                tickfont=dict(color=_WHITE, size=13, family="Gilroy-Medium"),
+                tickfont=dict(color="rgba(75,198,128,1)", size=13, family="Gilroy-Medium"),
                 gridcolor="rgba(255,255,255,0.08)",
-                linecolor="rgba(255,255,255,0.08)",
+                linecolor="rgba(75,198,128,0.08)",
             ),
         ),
         title=dict(
@@ -435,7 +435,7 @@ def compare_cb_quality_radar(
                 linecolor="rgba(255,255,255,0.08)",
             ),
             angularaxis=dict(
-                tickfont=dict(color=_WHITE, size=13, family="Gilroy-Medium"),
+                tickfont=dict(color="rgba(75,198,128,1)", size=13, family="Gilroy-Medium"),
                 gridcolor="rgba(255,255,255,0.08)",
                 linecolor="rgba(255,255,255,0.08)",
             ),
